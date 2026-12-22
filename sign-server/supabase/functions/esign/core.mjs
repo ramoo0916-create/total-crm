@@ -15,6 +15,8 @@ class E extends Error { constructor(st, m, code) { super(m); this.st = st; this.
 const str = (v, max, name, min = 1) => { v = String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim(); if (v.length < min) throw new E(400, `أدخل ${name}`); return v.slice(0, max); };
 const device = ua => { ua = ua || ''; const o = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : ''; const b = /Edg/.test(ua) ? 'Edge' : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /CriOS|Chrome/.test(ua) ? 'Chrome' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /Safari/.test(ua) ? 'Safari' : ''; return [o, b].filter(Boolean).join(' - ') || 'غير معروف'; };
 const ua = r => r.headers.get('x-ua') || r.headers.get('user-agent');
+const KINDS = ['contract', 'quote', 'report', 'other'];
+const DEF = { send: 'السلام عليكم ورحمة الله وبركاته\nنرفق لكم «{المستند}» للاطلاع والتوقيع إلكترونيًا عبر الرابط:\n{الرابط}\n\nتوتال لإدارة المرافق', remind: 'السلام عليكم ورحمة الله وبركاته\nنذكّركم بتوقيع «{المستند}»، ويمكنكم التوقيع من الجوال مباشرة عبر الرابط:\n{الرابط}\n\nتوتال لإدارة المرافق', days: 30 };
 const TYPES = ['sign', 'name', 'date', 'tsign', 'stamp'];
 
 export function createApi({ store: S, fonts, setupHash, siteUrl, demo = false }) {
@@ -30,8 +32,14 @@ export function createApi({ store: S, fonts, setupHash, siteUrl, demo = false })
     const t = (req.headers.get('authorization') || '').slice(7), s = t && await S.get('sess/' + await sha(t));
     if (!s || s.exp < Date.now()) throw new E(401, 'سجّل الدخول أولًا', 'auth');
   }
-  const status = (d, v, s) => s ? 'signed' : d.status === 'sent' ? (d.expires < Date.now() ? 'expired' : v ? 'viewed' : 'sent') : d.status;
-  const full = async id => { const [d, v, s] = await Promise.all([S.get('doc/' + id), S.get('view/' + id), S.get('signed/' + id)]); if (!d) throw new E(404, 'المستند غير موجود'); return { ...d, viewed: v?.at || null, signed: s, state: status(d, v, s) }; };
+  // n: ملاحظة العميل (طلب تعديل)
+  const status = (d, v, s, n) => s ? 'signed' : d.status !== 'sent' ? d.status : d.expires < Date.now() ? 'expired' : n ? 'changes' : v ? 'viewed' : 'sent';
+  const full = async id => { const [d, v, s, n] = await Promise.all(['doc/', 'view/', 'signed/', 'cnote/'].map(k => S.get(k + id))); if (!d) throw new E(404, 'المستند غير موجود'); return { ...d, viewed: v?.at || null, signed: s, note: n, state: status(d, v, s, n) }; };
+  // سجل النشاط: كل حدث صف مستقل لا يُعدّل
+  const log = (id, type, x = {}) => S.set(`ev/${id}/${Date.now()}-${rnd(4, B62)}`, { type, at: Date.now(), ...x });
+  const edit = async (id, f) => { const raw = await S.get('doc/' + id); if (!raw) throw new E(404, 'المستند غير موجود'); await f(raw); await S.set('doc/' + id, raw); return raw; };
+  const today = () => new Date(Date.now() + 108e5).toISOString().slice(2, 10).replace(/-/g, '');
+  const meta = b => ({ title: str(b.title, 120, 'عنوان المستند'), client: str(b.client, 80, 'اسم العميل'), phone: String(b.phone || '').replace(/[^\d+]/g, '').slice(0, 16), kind: KINDS.includes(b.kind) ? b.kind : 'contract' });
 
   async function byToken(tok, req, open = false) {
     const id = /^[A-Za-z0-9]{24}$/.test(tok) && await S.get('tok/' + tok); if (!id) throw new E(404, 'الرابط غير صحيح أو أُلغي');
@@ -43,7 +51,7 @@ export function createApi({ store: S, fonts, setupHash, siteUrl, demo = false })
     }
     return d;
   }
-  const pub = d => ({ title: d.title, client: d.client, ref: d.ref, state: d.state, fields: d.fields, pages: d.pages, vcode: d.state === 'signed' ? d.vcode : null, signed: d.signed && { name: d.signed.name, at: d.signed.at } });
+  const pub = d => ({ note: d.note && { text: d.note.text, at: d.note.at }, title: d.title, client: d.client, ref: d.ref, state: d.state, fields: d.fields, pages: d.pages, vcode: d.state === 'signed' ? d.vcode : null, signed: d.signed && { name: d.signed.name, at: d.signed.at } });
 
   const R = [
     ['GET', 'me', async req => { const setup = !demo && !await S.get('cfg/admin'); let auth = true; try { await admin(req); } catch { auth = false; } return json({ setup, auth, demo }); }],
@@ -69,20 +77,37 @@ export function createApi({ store: S, fonts, setupHash, siteUrl, demo = false })
     }],
 
     ['GET', 'docs', async req => {
-      await admin(req); const [d, v, s] = await Promise.all([S.list('doc/'), S.list('view/'), S.list('signed/')]);
-      const V = new Set(v.map(x => x.key.slice(5))), G = new Map(s.map(x => [x.key.slice(7), x.val.at]));
-      return json(d.map(({ val: x }) => ({ id: x.id, ref: x.ref, title: x.title, client: x.client, created: x.created, sentAt: x.sentAt, signedAt: G.get(x.id) || null, state: status(x, V.has(x.id), G.has(x.id)) })).sort((a, b) => b.created - a.created));
+      await admin(req); const [d, v, s, n] = await Promise.all(['doc/', 'view/', 'signed/', 'cnote/'].map(k => S.list(k)));
+      const M = (a, k) => new Map(a.map(x => [x.key.slice(k), x.val])), V = M(v, 5), G = M(s, 7), N = M(n, 6);
+      return json(d.map(({ val: x }) => ({ id: x.id, ref: x.ref, title: x.title, client: x.client, phone: x.phone || '', kind: x.kind || 'contract', created: x.created, sentAt: x.sentAt || null, viewedAt: V.get(x.id)?.at || null, signedAt: G.get(x.id)?.at || null, signer: G.get(x.id)?.name || null, expires: x.status === 'sent' ? x.expires : null, token: x.status === 'sent' ? x.token : null, reminders: x.reminders || 0, remindedAt: x.remindedAt || null, note: N.get(x.id) || null, state: status(x, V.get(x.id), G.get(x.id), N.get(x.id)) })).sort((a, b) => b.created - a.created));
     }],
     ['POST', 'docs', async req => {
-      await admin(req); const q = new URL(req.url).searchParams, title = str(q.get('title'), 120, 'عنوان المستند'), client = str(q.get('client'), 80, 'اسم العميل'), phone = String(q.get('phone') || '').replace(/[^\d+]/g, '').slice(0, 16);
+      await admin(req); const m = meta(Object.fromEntries(new URL(req.url).searchParams));
       const u = new Uint8Array(await req.arrayBuffer()); if (u.length > MAX) throw new E(413, 'حجم الملف أكبر من 10 ميجابايت');
       if (toHex(u.slice(0, 1024)).indexOf('25504446') < 0) throw new E(400, 'الملف ليس PDF. احفظ ملف Word بصيغة PDF ثم ارفعه');
       let pages; try { pages = (await PDFDocument.load(u)).getPages().map(p => { const b = pageBox(p); return [Math.round(b.w), Math.round(b.h)]; }); } catch (e) { throw new E(400, /encrypt/i.test(e.message) ? 'الملف محمي بكلمة مرور. أزل الحماية ثم ارفعه' : 'تعذّر قراءة الملف. جرّب حفظه كـ PDF من جديد'); }
-      const id = rnd(16, B62), day = new Date(Date.now() + 108e5).toISOString().slice(2, 10).replace(/-/g, '');
-      const d = { id, ref: `TFM-${day}-${rnd(4, ALPHA)}`, title, client, phone, created: Date.now(), status: 'draft', pages, fields: [], hash: await sha(u), size: u.length };
+      const id = rnd(16, B62);
+      const d = { id, ref: `TFM-${today()}-${rnd(4, ALPHA)}`, ...m, created: Date.now(), status: 'draft', pages, fields: [], hash: await sha(u), size: u.length };
       await S.putBin(`${id}/orig`, u); await S.set('doc/' + id, d); return json({ id });
     }],
-    ['GET', 'docs/:id', async (req, [id]) => { await admin(req); return json(await full(id)); }],
+    ['GET', 'docs/:id', async (req, [id]) => { await admin(req); const d = await full(id); return json({ ...d, events: (await S.list(`ev/${id}/`)).map(x => x.val).sort((a, b) => a.at - b.at) }); }],
+    ['PUT', 'docs/:id/meta', async (req, [id]) => { await admin(req); const d = await full(id), b = await req.json(); await edit(id, r => { r.memo = String(b.memo || '').slice(0, 1000); const m = meta({ ...r, ...b }); r.phone = m.phone; r.kind = m.kind; if (!d.signed) { r.title = m.title; r.client = m.client; } }); return json(await full(id)); }],
+    ['POST', 'docs/:id/remind', async (req, [id]) => { await admin(req); const d = await full(id); if (!['sent', 'viewed', 'changes'].includes(d.state)) throw new E(409, 'المستند ليس بانتظار التوقيع'); await edit(id, r => { r.reminders = (r.reminders || 0) + 1; r.remindedAt = Date.now(); }); await log(id, 'remind'); return json({}); }],
+    ['POST', 'docs/:id/extend', async (req, [id]) => { await admin(req); const d = await full(id); if (d.signed || d.status !== 'sent') throw new E(409, 'لا يوجد رابط لتمديده'); const days = Math.min(365, Math.max(1, +(await req.json()).days || 14)); await edit(id, r => { r.expires = Math.max(Date.now(), r.expires) + days * DAY; }); await log(id, 'extend', { days }); return json(await full(id)); }],
+    ['DELETE', 'docs/:id/note', async (req, [id]) => { await admin(req); await S.del('cnote/' + id); await log(id, 'noteDone'); return json({}); }],
+    // نسخة جديدة من قالب أو من مستند سابق، بنفس الملف وأماكن التوقيع
+    ['POST', 'docs/from/:src', async (req, [src]) => {
+      await admin(req); const t = await S.get('tpl/' + src), o = t || await S.get('doc/' + src); if (!o) throw new E(404, 'القالب غير موجود');
+      const m = meta(await req.json()), u = await S.getBin(t ? `tpl-${src}/orig` : `${src}/orig`), id = rnd(16, B62);
+      await S.putBin(`${id}/orig`, u); await S.set('doc/' + id, { id, ref: `TFM-${today()}-${rnd(4, ALPHA)}`, ...m, created: Date.now(), status: 'draft', pages: o.pages, fields: o.fields, hash: await sha(u), size: u.length });
+      if (t) await S.set('tpl/' + src, { ...t, used: (t.used || 0) + 1, usedAt: Date.now() }); return json({ id });
+    }],
+    ['GET', 'templates', async req => { await admin(req); return json((await S.list('tpl/')).map(x => x.val).sort((a, b) => (b.usedAt || b.created) - (a.usedAt || a.created)).map(({ id, title, kind, pages, fields, created, used, usedAt }) => ({ id, title, kind, pages: pages.length, fields: fields.length, created, used: used || 0, usedAt: usedAt || null }))); }],
+    ['POST', 'templates/from/:id', async (req, [did]) => { await admin(req); const d = await full(did), title = str((await req.json()).title, 120, 'اسم القالب'), id = rnd(16, B62); if (!d.fields.length) throw new E(400, 'حدّد أماكن التوقيع أولًا'); await S.putBin(`tpl-${id}/orig`, await S.getBin(`${did}/orig`)); await S.set('tpl/' + id, { id, title, kind: d.kind || 'contract', pages: d.pages, fields: d.fields, created: Date.now(), used: 0 }); return json({ id }); }],
+    ['PUT', 'templates/:id', async (req, [id]) => { await admin(req); const t = await S.get('tpl/' + id); if (!t) throw new E(404, 'القالب غير موجود'); await S.set('tpl/' + id, { ...t, title: str((await req.json()).title, 120, 'اسم القالب') }); return json({}); }],
+    ['DELETE', 'templates/:id', async (req, [id]) => { await admin(req); await S.del('tpl/' + id); await S.delBin(`tpl-${id}/`); return json({}); }],
+    ['GET', 'prefs', async req => { await admin(req); return json({ ...DEF, ...await S.get('cfg/prefs') }); }],
+    ['PUT', 'prefs', async req => { await admin(req); const b = await req.json(), t = (v, d) => { v = String(v || '').trim().slice(0, 800); if (v && !v.includes('{الرابط}')) throw new E(400, 'يجب أن تحتوي الرسالة على {الرابط}'); return v || d; }; const p = { send: t(b.send, DEF.send), remind: t(b.remind, DEF.remind), days: Math.min(365, Math.max(1, +b.days || 30)) }; await S.set('cfg/prefs', p); return json(p); }],
     ['PUT', 'docs/:id/fields', async (req, [id]) => { await admin(req); const d = await full(id); if (d.signed || d.status === 'sent') throw new E(409, 'المستند مرسل'); const raw = await S.get('doc/' + id); raw.fields = clean((await req.json()).fields, d.pages.length); await S.set('doc/' + id, raw); return json({}); }],
     ['POST', 'docs/:id/send', async (req, [id]) => {
       await admin(req); const d = await full(id); if (d.signed) throw new E(409, 'المستند موقّع ولا يمكن تعديله');
@@ -92,18 +117,19 @@ export function createApi({ store: S, fonts, setupHash, siteUrl, demo = false })
       const raw = await S.get('doc/' + id), token = rnd(24, B62), vcode = raw.vcode || rnd(12, ALPHA), days = Math.min(365, Math.max(1, +b.days || 30));
       if (raw.token) await S.del('tok/' + raw.token);
       for (const t of ['tsign', 'stamp']) if (fields.some(f => f.type === t)) await S.putBin(`${id}/${t}`, await S.getBin('cfg/' + t));
-      Object.assign(raw, { fields, token, vcode, pin, status: 'sent', sentAt: Date.now(), expires: Date.now() + days * DAY });
-      await S.set('doc/' + id, raw); await S.set('tok/' + token, id); await S.set('ver/' + vcode, id); await S.del('view/' + id); await S.del('rl/pin/' + id);
+      Object.assign(raw, { fields, token, vcode, pin, status: 'sent', sentAt: Date.now(), remindedAt: null, expires: Date.now() + days * DAY });
+      await S.set('doc/' + id, raw); await S.set('tok/' + token, id); await S.set('ver/' + vcode, id); await S.del('view/' + id); await S.del('cnote/' + id); await S.del('rl/pin/' + id); await log(id, 'sent', { days, again: d.sentAt ? 1 : 0 });
       return json(await full(id));
     }],
-    ['POST', 'docs/:id/cancel', async (req, [id]) => { await admin(req); const d = await full(id); if (d.signed) throw new E(409, 'المستند موقّع'); const raw = await S.get('doc/' + id); if (raw.token) await S.del('tok/' + raw.token); raw.status = 'cancelled'; raw.token = null; await S.set('doc/' + id, raw); return json(await full(id)); }],
-    ['DELETE', 'docs/:id', async (req, [id]) => { await admin(req); const d = await full(id); await Promise.all([d.token && S.del('tok/' + d.token), d.vcode && S.del('ver/' + d.vcode), S.del('doc/' + id), S.del('view/' + id), S.del('signed/' + id), S.delBin(id + '/')]); return json({}); }],
+    ['POST', 'docs/:id/cancel', async (req, [id]) => { await admin(req); const d = await full(id); if (d.signed) throw new E(409, 'المستند موقّع'); const raw = await S.get('doc/' + id); if (raw.token) await S.del('tok/' + raw.token); raw.status = 'cancelled'; raw.token = null; await S.set('doc/' + id, raw); await log(id, 'cancel'); return json(await full(id)); }],
+    ['DELETE', 'docs/:id', async (req, [id]) => { await admin(req); const d = await full(id); await Promise.all([d.token && S.del('tok/' + d.token), d.vcode && S.del('ver/' + d.vcode), S.del('doc/' + id), S.del('view/' + id), S.del('signed/' + id), S.del('cnote/' + id), S.delPrefix(`ev/${id}/`), S.delBin(id + '/')]); return json({}); }],
     ['GET', 'docs/:id/file/:k', async (req, [id, k]) => { await admin(req); const d = await full(id); return file(await S.getBin(k === 'final' && d.signed ? `${id}/${d.signed.file}` : `${id}/orig`)); }],
     ['GET', 'assets/:k', async (req, [k]) => { await admin(req); const u = ['tsign', 'stamp'].includes(k) && await S.getBin('cfg/' + k); if (!u) throw new E(404, 'لا يوجد'); return file(u, 'image/png'); }],
     ['PUT', 'assets/:k', async (req, [k]) => { await admin(req); if (!['tsign', 'stamp'].includes(k)) throw new E(404, 'لا يوجد'); const u = new Uint8Array(await req.arrayBuffer()); png(u); await S.putBin('cfg/' + k, u); return json({}); }],
     ['DELETE', 'assets/:k', async (req, [k]) => { await admin(req); if (['tsign', 'stamp'].includes(k)) await S.delBin('cfg/' + k); return json({}); }],
 
-    ['GET', 's/:t', async (req, [t], ip) => { const d = await byToken(t, req); if (!d.signed) await S.add('view/' + d.id, { at: Date.now(), ip, ua: device(ua(req)) }); return json(pub(d)); }],
+    ['GET', 's/:t', async (req, [t], ip) => { const d = await byToken(t, req); if (!d.signed) await S.add('view/' + d.id, { at: Date.now(), ip, ua: device(ua(req)) }), await S.add(`ev/${d.id}/open-${Math.floor(Date.now() / 18e5)}`, { type: 'open', at: Date.now(), device: device(ua(req)) }); return json(pub(d)); }],
+    ['POST', 's/:t/note', async (req, [t]) => { const d = await byToken(t, req); if (d.signed) throw new E(409, 'المستند موقّع'); await guard('note/' + d.id, 5, 60); const text = str((await req.json()).text, 600, 'ملاحظتك', 3); await miss('note/' + d.id, 60); await S.set('cnote/' + d.id, { text, at: Date.now() }); await log(d.id, 'note', { text }); return json(pub(await full(d.id))); }],
     ['GET', 's/:t/file/:k', async (req, [t, k]) => {
       const d = await byToken(t, req);
       if (k === 'tsign' || k === 'stamp') { const u = await S.getBin(`${d.id}/${k}`); if (!u) throw new E(404, 'لا يوجد'); return file(u, 'image/png'); }
