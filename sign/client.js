@@ -1,4 +1,4 @@
-import { DEMO, FT, api, base, btn, bytes, busy, demoBar, fail, getPdf, grp, h, pad, row, save, sheet, show, svg, toast, viewer, when } from './ui.js';
+import { DEMO, FT, api, base, btn, bytes, busy, demoBar, fail, getPdf, grp, h, pad, row, save, sheet, show, svg, toast, viewer, when } from './ui.js?v=fb79f051';
 /* ---------- صفحة العميل ---------- */
 const ctop = t => [h('.top', { style: 'background:#fff;color:var(--navy)' }, h('div', {}, h('img', { src: 'logo-color.svg', alt: 'توتال لإدارة المرافق' }), h('span.hint', {}, t))), h('.bar')];
 export async function client(tok, pin) {

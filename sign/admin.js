@@ -1,4 +1,4 @@
-import { DEMO, FT, api, ask, base, btn, busy, bytes, copy, day, demoBar, detect, fail, grp, h, icon, ls, pad, row, save, sheet, show, svg, toast, viewer, when } from './ui.js';
+import { DEMO, FT, api, ask, base, btn, busy, bytes, copy, day, demoBar, detect, fail, grp, h, icon, ls, pad, row, save, sheet, show, svg, toast, viewer, when } from './ui.js?v=fb79f051';
 
 const DAY = 864e5, go = x => { if (location.hash.slice(1) === x) dispatchEvent(new Event('hashchange')); else location.hash = x; };
 const ST = { draft: 'مسودة', sent: 'بانتظار الفتح', viewed: 'اطّلع ولم يوقّع', changes: 'طلب تعديل', signed: 'موقّع', expired: 'انتهت المدة', cancelled: 'ملغى' };

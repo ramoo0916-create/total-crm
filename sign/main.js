@@ -1,5 +1,5 @@
-import { admin } from './admin.js';
-import { client, verify } from './client.js';
+import { admin } from './admin.js?v=fb79f051';
+import { client, verify } from './client.js?v=fb79f051';
 
 // العناوين: #s-رمز صفحة العميل، #v-رمز صفحة التحقق، وما عداها لوحة توتال
 function route() {
