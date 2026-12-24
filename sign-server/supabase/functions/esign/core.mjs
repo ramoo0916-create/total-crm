@@ -19,7 +19,7 @@ const KINDS = ['contract', 'quote', 'report', 'other'];
 const DEF = { send: 'السلام عليكم ورحمة الله وبركاته\nنرفق لكم «{المستند}» للاطلاع والتوقيع إلكترونيًا عبر الرابط:\n{الرابط}\n\nتوتال لإدارة المرافق', remind: 'السلام عليكم ورحمة الله وبركاته\nنذكّركم بتوقيع «{المستند}»، ويمكنكم التوقيع من الجوال مباشرة عبر الرابط:\n{الرابط}\n\nتوتال لإدارة المرافق', days: 30 };
 const TYPES = ['sign', 'name', 'date', 'tsign', 'stamp'];
 
-export function createApi({ store: S, fonts, setupHash, siteUrl, demo = false }) {
+export function createApi({ store: S, fonts, setupHash, sites, demo = false }) {
   const json = (d, st = 200) => new Response(JSON.stringify(d), { status: st, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
   const file = (u, type = 'application/pdf') => new Response(u, { headers: { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 
@@ -142,7 +142,7 @@ export function createApi({ store: S, fonts, setupHash, siteUrl, demo = false })
       let p; try { p = b64(String(b.png)); } catch { throw new E(400, 'التوقيع غير صالح'); } png(p);
       const [orig, tsign, stamp, F] = await Promise.all([S.getBin(d.id + '/orig'), S.getBin(d.id + '/tsign'), S.getBin(d.id + '/stamp'), fonts()]);
       if (await sha(orig) !== d.hash) throw new E(500, 'تغيّر الملف الأصلي. تواصل مع توتال');
-      const url = String(siteUrl || b.base || '').replace(/#.*$/, '') + '#v-' + d.vcode, at = Date.now();
+      const url = String(sites ? sites.find(x => x === b.base) || sites[0] : b.base || '').replace(/#.*$/, '') + '#v-' + d.vcode, at = Date.now();
       if (!/^https?:\/\/[^\s#]{4,200}#v-/.test(url)) throw new E(400, 'رابط غير صالح');
       let out; try { out = await stampPdf({ orig, fonts: F, doc: d, png: p, tsign, stamp, url, origHash: d.hash, signer: { name, at, ip, device: device(ua(req)), viewed: d.viewed } }); } catch (e) { console.error(e); throw new E(500, 'تعذّر إدراج التوقيع. أعد المحاولة'); }
       const f = 'final-' + rnd(8, B62); await S.putBin(`${d.id}/${f}`, out);
