@@ -51,7 +51,7 @@ export function createApi({ store: S, fonts, setupHash, siteUrl, demo = false })
     }
     return d;
   }
-  const pub = d => ({ note: d.note && { text: d.note.text, at: d.note.at }, title: d.title, client: d.client, ref: d.ref, state: d.state, fields: d.fields, pages: d.pages, vcode: d.state === 'signed' ? d.vcode : null, signed: d.signed && { name: d.signed.name, at: d.signed.at } });
+  const pub = d => ({ note: d.note && { text: d.note.text, at: d.note.at }, title: d.title, client: d.client, ref: d.ref, state: d.state, fields: d.fields.filter(f => !['tsign', 'stamp'].includes(f.type) || !d.has || d.has.includes(f.type)), pages: d.pages, vcode: d.state === 'signed' ? d.vcode : null, signed: d.signed && { name: d.signed.name, at: d.signed.at } });
 
   const R = [
     ['GET', 'me', async req => { const setup = !demo && !await S.get('cfg/admin'); let auth = true; try { await admin(req); } catch { auth = false; } return json({ setup, auth, demo }); }],
@@ -106,18 +106,19 @@ export function createApi({ store: S, fonts, setupHash, siteUrl, demo = false })
     ['POST', 'templates/from/:id', async (req, [did]) => { await admin(req); const d = await full(did), title = str((await req.json()).title, 120, 'اسم القالب'), id = rnd(16, B62); if (!d.fields.length) throw new E(400, 'حدّد أماكن التوقيع أولًا'); await S.putBin(`tpl-${id}/orig`, await S.getBin(`${did}/orig`)); await S.set('tpl/' + id, { id, title, kind: d.kind || 'contract', pages: d.pages, fields: d.fields, created: Date.now(), used: 0 }); return json({ id }); }],
     ['PUT', 'templates/:id', async (req, [id]) => { await admin(req); const t = await S.get('tpl/' + id); if (!t) throw new E(404, 'القالب غير موجود'); await S.set('tpl/' + id, { ...t, title: str((await req.json()).title, 120, 'اسم القالب') }); return json({}); }],
     ['DELETE', 'templates/:id', async (req, [id]) => { await admin(req); await S.del('tpl/' + id); await S.delBin(`tpl-${id}/`); return json({}); }],
-    ['GET', 'prefs', async req => { await admin(req); return json({ ...DEF, ...await S.get('cfg/prefs') }); }],
+    ['GET', 'prefs', async req => { await admin(req); const [p, a, b] = await Promise.all([S.get('cfg/prefs'), S.getBin('cfg/tsign'), S.getBin('cfg/stamp')]); return json({ ...DEF, ...p, tsign: !!a, stamp: !!b }); }],
     ['PUT', 'prefs', async req => { await admin(req); const b = await req.json(), t = (v, d) => { v = String(v || '').trim().slice(0, 800); if (v && !v.includes('{الرابط}')) throw new E(400, 'يجب أن تحتوي الرسالة على {الرابط}'); return v || d; }; const p = { send: t(b.send, DEF.send), remind: t(b.remind, DEF.remind), days: Math.min(365, Math.max(1, +b.days || 30)) }; await S.set('cfg/prefs', p); return json(p); }],
     ['PUT', 'docs/:id/fields', async (req, [id]) => { await admin(req); const d = await full(id); if (d.signed || d.status === 'sent') throw new E(409, 'المستند مرسل'); const raw = await S.get('doc/' + id); raw.fields = clean((await req.json()).fields, d.pages.length); await S.set('doc/' + id, raw); return json({}); }],
     ['POST', 'docs/:id/send', async (req, [id]) => {
       await admin(req); const d = await full(id); if (d.signed) throw new E(409, 'المستند موقّع ولا يمكن تعديله');
       const b = await req.json(), fields = clean(b.fields, d.pages.length); if (!fields.some(f => f.type === 'sign')) throw new E(400, 'حدّد مكان توقيع العميل أولًا');
-      for (const [t, n] of [['tsign', 'توقيع توتال'], ['stamp', 'ختم توتال']]) if (fields.some(f => f.type === t) && !await S.getBin('cfg/' + t)) throw new E(400, `أضف ${n} من الإعدادات أولًا`);
       const pin = String(b.pin || ''); if (pin && !/^\d{4,6}$/.test(pin)) throw new E(400, 'رمز الدخول من 4 إلى 6 أرقام');
       const raw = await S.get('doc/' + id), token = rnd(24, B62), vcode = raw.vcode || rnd(12, ALPHA), days = Math.min(365, Math.max(1, +b.days || 30));
       if (raw.token) await S.del('tok/' + raw.token);
-      for (const t of ['tsign', 'stamp']) if (fields.some(f => f.type === t)) await S.putBin(`${id}/${t}`, await S.getBin('cfg/' + t));
-      Object.assign(raw, { fields, token, vcode, pin, status: 'sent', sentAt: Date.now(), remindedAt: null, expires: Date.now() + days * DAY });
+      // توقيع توتال وختمها اختياريان: إن لم يُضافا تُترك خانتهما فارغة ولا يتوقف الإرسال
+      const has = [];
+      for (const t of ['tsign', 'stamp']) { const u = fields.some(f => f.type === t) && await S.getBin('cfg/' + t); if (u) { await S.putBin(`${id}/${t}`, u); has.push(t); } else if (raw.token) await S.delBin(`${id}/${t}`); }
+      Object.assign(raw, { has, fields, token, vcode, pin, status: 'sent', sentAt: Date.now(), remindedAt: null, expires: Date.now() + days * DAY });
       await S.set('doc/' + id, raw); await S.set('tok/' + token, id); await S.set('ver/' + vcode, id); await S.del('view/' + id); await S.del('cnote/' + id); await S.del('rl/pin/' + id); await log(id, 'sent', { days, again: d.sentAt ? 1 : 0 });
       return json(await full(id));
     }],
