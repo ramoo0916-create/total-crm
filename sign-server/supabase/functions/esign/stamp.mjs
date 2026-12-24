@@ -1,4 +1,5 @@
 // ختم ملف PDF: توقيع العميل + باركود + شهادة التوقيع
+import { party } from './kinds.mjs';
 import { PDFDocument, rgb, pushGraphicsState, popGraphicsState, concatTransformationMatrix } from 'pdf-lib';
 import * as fontkit from 'fontkit';
 import bidiFactory from 'bidi-js';
@@ -131,7 +132,7 @@ function certificate(p, { F, doc, signer, at, sig, url, origHash, n }) {
   qr(p, url, L + 14, y - ch + 24, 118);
   text(p, 'امسح للتحقق', F.b, 9, L + 73, y - ch + 10, { align: 'c', color: NAVY });
   const mid = R - 16, bw = W - 118 - 60;
-  text(p, 'توقيع العميل', F.b, 9.5, mid, y - 20, { color: TEAL });
+  text(p, 'توقيع ' + party(doc).cert, F.b, 9.5, mid, y - 20, { color: TEAL });
   p.drawImage(sig, fit(sig, mid - bw, y - ch + 38, bw, ch - 66));
   p.drawLine({ start: { x: mid - bw, y: y - ch + 32 }, end: { x: mid, y: y - ch + 32 }, thickness: .6, color: GREY });
   text(p, signer.name, F.b, 12, mid - bw / 2, y - ch + 14, { align: 'c', color: NAVY, max: bw });
@@ -143,7 +144,7 @@ function certificate(p, { F, doc, signer, at, sig, url, origHash, n }) {
   };
   row('عنوان المستند', doc.title);
   row('الرقم المرجعي', doc.ref, { dir: 'ltr' });
-  row('العميل', doc.client);
+  row(party(doc).cert, doc.client);
   row('الموقّع', signer.name);
   const s = fmt(doc.sentAt); row('أُرسل للتوقيع', `${s.date}  ${s.time}`, { dir: 'ltr' });
   if (signer.viewed) { const v = fmt(signer.viewed); row('فتح المستند', `${v.date}  ${v.time}`, { dir: 'ltr' }); }

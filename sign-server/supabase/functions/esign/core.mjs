@@ -1,6 +1,7 @@
 // محرك النظام: يعمل بنفس الكود على الخادم وفي النسخة التجريبية داخل المتصفح
 import { PDFDocument } from 'pdf-lib';
 import { stampPdf, pageBox } from './stamp.mjs';
+import { KIND, PARTY } from './kinds.mjs';
 
 const ALPHA = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', B62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 export const MAX = 10 * 1024 * 1024, DAY = 864e5;
@@ -15,7 +16,6 @@ class E extends Error { constructor(st, m, code) { super(m); this.st = st; this.
 const str = (v, max, name, min = 1) => { v = String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim(); if (v.length < min) throw new E(400, `أدخل ${name}`); return v.slice(0, max); };
 const device = ua => { ua = ua || ''; const o = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : ''; const b = /Edg/.test(ua) ? 'Edge' : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /CriOS|Chrome/.test(ua) ? 'Chrome' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /Safari/.test(ua) ? 'Safari' : ''; return [o, b].filter(Boolean).join(' - ') || 'غير معروف'; };
 const ua = r => r.headers.get('x-ua') || r.headers.get('user-agent');
-const KINDS = ['contract', 'quote', 'report', 'other'];
 const DEF = { send: 'السلام عليكم ورحمة الله وبركاته\nنرفق لكم «{المستند}» للاطلاع والتوقيع إلكترونيًا عبر الرابط:\n{الرابط}\n\nتوتال لإدارة المرافق', remind: 'السلام عليكم ورحمة الله وبركاته\nنذكّركم بتوقيع «{المستند}»، ويمكنكم التوقيع من الجوال مباشرة عبر الرابط:\n{الرابط}\n\nتوتال لإدارة المرافق', days: 30 };
 const TYPES = ['sign', 'name', 'date', 'tsign', 'stamp'];
 
@@ -39,7 +39,7 @@ export function createApi({ store: S, fonts, setupHash, sites, demo = false }) {
   const log = (id, type, x = {}) => S.set(`ev/${id}/${Date.now()}-${rnd(4, B62)}`, { type, at: Date.now(), ...x });
   const edit = async (id, f) => { const raw = await S.get('doc/' + id); if (!raw) throw new E(404, 'المستند غير موجود'); await f(raw); await S.set('doc/' + id, raw); return raw; };
   const today = () => new Date(Date.now() + 108e5).toISOString().slice(2, 10).replace(/-/g, '');
-  const meta = b => ({ title: str(b.title, 120, 'عنوان المستند'), client: str(b.client, 80, 'اسم العميل'), phone: String(b.phone || '').replace(/[^\d+]/g, '').slice(0, 16), kind: KINDS.includes(b.kind) ? b.kind : 'contract' });
+  const meta = b => ({ title: str(b.title, 120, 'عنوان المستند'), client: str(b.client, 80, 'اسم من سيوقّع'), phone: String(b.phone || '').replace(/[^\d+]/g, '').slice(0, 16), kind: Object.hasOwn(KIND, b.kind) ? b.kind : 'contract', party: Object.hasOwn(PARTY, b.party) ? b.party : 'client', batch: /^[A-Za-z0-9]{8,20}$/.test(b.batch) ? b.batch : null });
 
   async function byToken(tok, req, open = false) {
     const id = /^[A-Za-z0-9]{24}$/.test(tok) && await S.get('tok/' + tok); if (!id) throw new E(404, 'الرابط غير صحيح أو أُلغي');
@@ -51,7 +51,7 @@ export function createApi({ store: S, fonts, setupHash, sites, demo = false }) {
     }
     return d;
   }
-  const pub = d => ({ note: d.note && { text: d.note.text, at: d.note.at }, title: d.title, client: d.client, ref: d.ref, state: d.state, fields: d.fields.filter(f => !['tsign', 'stamp'].includes(f.type) || !d.has || d.has.includes(f.type)), pages: d.pages, vcode: d.state === 'signed' ? d.vcode : null, signed: d.signed && { name: d.signed.name, at: d.signed.at } });
+  const pub = d => ({ note: d.note && { text: d.note.text, at: d.note.at }, title: d.title, client: d.client, party: d.party || 'client', ref: d.ref, state: d.state, fields: d.fields.filter(f => !['tsign', 'stamp'].includes(f.type) || !d.has || d.has.includes(f.type)), pages: d.pages, vcode: d.state === 'signed' ? d.vcode : null, signed: d.signed && { name: d.signed.name, at: d.signed.at } });
 
   const R = [
     ['GET', 'me', async req => { const setup = !demo && !await S.get('cfg/admin'); let auth = true; try { await admin(req); } catch { auth = false; } return json({ setup, auth, demo }); }],
@@ -79,7 +79,7 @@ export function createApi({ store: S, fonts, setupHash, sites, demo = false }) {
     ['GET', 'docs', async req => {
       await admin(req); const [d, v, s, n] = await Promise.all(['doc/', 'view/', 'signed/', 'cnote/'].map(k => S.list(k)));
       const M = (a, k) => new Map(a.map(x => [x.key.slice(k), x.val])), V = M(v, 5), G = M(s, 7), N = M(n, 6);
-      return json(d.map(({ val: x }) => ({ id: x.id, ref: x.ref, title: x.title, client: x.client, phone: x.phone || '', kind: x.kind || 'contract', created: x.created, sentAt: x.sentAt || null, viewedAt: V.get(x.id)?.at || null, signedAt: G.get(x.id)?.at || null, signer: G.get(x.id)?.name || null, expires: x.status === 'sent' ? x.expires : null, token: x.status === 'sent' ? x.token : null, reminders: x.reminders || 0, remindedAt: x.remindedAt || null, note: N.get(x.id) || null, state: status(x, V.get(x.id), G.get(x.id), N.get(x.id)) })).sort((a, b) => b.created - a.created));
+      return json(d.map(({ val: x }) => ({ id: x.id, ref: x.ref, title: x.title, client: x.client, phone: x.phone || '', kind: x.kind || 'contract', party: x.party || 'client', batch: x.batch || null, created: x.created, sentAt: x.sentAt || null, viewedAt: V.get(x.id)?.at || null, signedAt: G.get(x.id)?.at || null, signer: G.get(x.id)?.name || null, expires: x.status === 'sent' ? x.expires : null, token: x.status === 'sent' ? x.token : null, reminders: x.reminders || 0, remindedAt: x.remindedAt || null, note: N.get(x.id) || null, state: status(x, V.get(x.id), G.get(x.id), N.get(x.id)) })).sort((a, b) => b.created - a.created));
     }],
     ['POST', 'docs', async req => {
       await admin(req); const m = meta(Object.fromEntries(new URL(req.url).searchParams));
@@ -91,7 +91,7 @@ export function createApi({ store: S, fonts, setupHash, sites, demo = false }) {
       await S.putBin(`${id}/orig`, u); await S.set('doc/' + id, d); return json({ id });
     }],
     ['GET', 'docs/:id', async (req, [id]) => { await admin(req); const d = await full(id); return json({ ...d, events: (await S.list(`ev/${id}/`)).map(x => x.val).sort((a, b) => a.at - b.at) }); }],
-    ['PUT', 'docs/:id/meta', async (req, [id]) => { await admin(req); const d = await full(id), b = await req.json(); await edit(id, r => { r.memo = String(b.memo || '').slice(0, 1000); const m = meta({ ...r, ...b }); r.phone = m.phone; r.kind = m.kind; if (!d.signed) { r.title = m.title; r.client = m.client; } }); return json(await full(id)); }],
+    ['PUT', 'docs/:id/meta', async (req, [id]) => { await admin(req); const d = await full(id), b = await req.json(); await edit(id, r => { if ('memo' in b) r.memo = String(b.memo || '').slice(0, 1000); const m = meta({ ...r, ...b }); r.phone = m.phone; r.kind = m.kind; r.party = m.party; r.batch = m.batch; if (!d.signed) { r.title = m.title; r.client = m.client; } }); return json(await full(id)); }],
     ['POST', 'docs/:id/remind', async (req, [id]) => { await admin(req); const d = await full(id); if (!['sent', 'viewed', 'changes'].includes(d.state)) throw new E(409, 'المستند ليس بانتظار التوقيع'); await edit(id, r => { r.reminders = (r.reminders || 0) + 1; r.remindedAt = Date.now(); }); await log(id, 'remind'); return json({}); }],
     ['POST', 'docs/:id/extend', async (req, [id]) => { await admin(req); const d = await full(id); if (d.signed || d.status !== 'sent') throw new E(409, 'لا يوجد رابط لتمديده'); const days = Math.min(365, Math.max(1, +(await req.json()).days || 14)); await edit(id, r => { r.expires = Math.max(Date.now(), r.expires) + days * DAY; }); await log(id, 'extend', { days }); return json(await full(id)); }],
     ['DELETE', 'docs/:id/note', async (req, [id]) => { await admin(req); await S.del('cnote/' + id); await log(id, 'noteDone'); return json({}); }],
@@ -102,8 +102,8 @@ export function createApi({ store: S, fonts, setupHash, sites, demo = false }) {
       await S.putBin(`${id}/orig`, u); await S.set('doc/' + id, { id, ref: `TFM-${today()}-${rnd(4, ALPHA)}`, ...m, created: Date.now(), status: 'draft', pages: o.pages, fields: o.fields, hash: await sha(u), size: u.length });
       if (t) await S.set('tpl/' + src, { ...t, used: (t.used || 0) + 1, usedAt: Date.now() }); return json({ id });
     }],
-    ['GET', 'templates', async req => { await admin(req); return json((await S.list('tpl/')).map(x => x.val).sort((a, b) => (b.usedAt || b.created) - (a.usedAt || a.created)).map(({ id, title, kind, pages, fields, created, used, usedAt }) => ({ id, title, kind, pages: pages.length, fields: fields.length, created, used: used || 0, usedAt: usedAt || null }))); }],
-    ['POST', 'templates/from/:id', async (req, [did]) => { await admin(req); const d = await full(did), title = str((await req.json()).title, 120, 'اسم القالب'), id = rnd(16, B62); if (!d.fields.length) throw new E(400, 'حدّد أماكن التوقيع أولًا'); await S.putBin(`tpl-${id}/orig`, await S.getBin(`${did}/orig`)); await S.set('tpl/' + id, { id, title, kind: d.kind || 'contract', pages: d.pages, fields: d.fields, created: Date.now(), used: 0 }); return json({ id }); }],
+    ['GET', 'templates', async req => { await admin(req); return json((await S.list('tpl/')).map(x => x.val).sort((a, b) => (b.usedAt || b.created) - (a.usedAt || a.created)).map(({ id, title, kind, party, pages, fields, created, used, usedAt }) => ({ id, title, kind, party: party || 'client', pages: pages.length, fields: fields.length, created, used: used || 0, usedAt: usedAt || null }))); }],
+    ['POST', 'templates/from/:id', async (req, [did]) => { await admin(req); const d = await full(did), title = str((await req.json()).title, 120, 'اسم القالب'), id = rnd(16, B62); if (!d.fields.length) throw new E(400, 'حدّد أماكن التوقيع أولًا'); await S.putBin(`tpl-${id}/orig`, await S.getBin(`${did}/orig`)); await S.set('tpl/' + id, { id, title, kind: d.kind || 'contract', party: d.party || 'client', pages: d.pages, fields: d.fields, created: Date.now(), used: 0 }); return json({ id }); }],
     ['PUT', 'templates/:id', async (req, [id]) => { await admin(req); const t = await S.get('tpl/' + id); if (!t) throw new E(404, 'القالب غير موجود'); await S.set('tpl/' + id, { ...t, title: str((await req.json()).title, 120, 'اسم القالب') }); return json({}); }],
     ['DELETE', 'templates/:id', async (req, [id]) => { await admin(req); await S.del('tpl/' + id); await S.delBin(`tpl-${id}/`); return json({}); }],
     ['GET', 'prefs', async req => { await admin(req); const [p, a, b] = await Promise.all([S.get('cfg/prefs'), S.getBin('cfg/tsign'), S.getBin('cfg/stamp')]); return json({ ...DEF, ...p, tsign: !!a, stamp: !!b }); }],
@@ -111,7 +111,7 @@ export function createApi({ store: S, fonts, setupHash, sites, demo = false }) {
     ['PUT', 'docs/:id/fields', async (req, [id]) => { await admin(req); const d = await full(id); if (d.signed || d.status === 'sent') throw new E(409, 'المستند مرسل'); const raw = await S.get('doc/' + id); raw.fields = clean((await req.json()).fields, d.pages.length); await S.set('doc/' + id, raw); return json({}); }],
     ['POST', 'docs/:id/send', async (req, [id]) => {
       await admin(req); const d = await full(id); if (d.signed) throw new E(409, 'المستند موقّع ولا يمكن تعديله');
-      const b = await req.json(), fields = clean(b.fields, d.pages.length); if (!fields.some(f => f.type === 'sign')) throw new E(400, 'حدّد مكان توقيع العميل أولًا');
+      const b = await req.json(), fields = clean(b.fields, d.pages.length); if (!fields.some(f => f.type === 'sign')) throw new E(400, 'حدّد مكان التوقيع أولًا');
       const pin = String(b.pin || ''); if (pin && !/^\d{4,6}$/.test(pin)) throw new E(400, 'رمز الدخول من 4 إلى 6 أرقام');
       const raw = await S.get('doc/' + id), token = rnd(24, B62), vcode = raw.vcode || rnd(12, ALPHA), days = Math.min(365, Math.max(1, +b.days || 30));
       if (raw.token) await S.del('tok/' + raw.token);
@@ -152,7 +152,7 @@ export function createApi({ store: S, fonts, setupHash, sites, demo = false }) {
     ['GET', 'v/:c', async (req, [c]) => {
       c = c.toUpperCase().replace(/[^A-Z0-9]/g, ''); const id = c.length === 12 && await S.get('ver/' + c), d = id && await full(id).catch(() => null);
       if (!d || !d.signed) throw new E(404, 'لا يوجد مستند موقّع بهذا الرمز');
-      return json({ title: d.title, client: d.client, ref: d.ref, name: d.signed.name, at: d.signed.at, hash: d.signed.hash, vcode: d.vcode });
+      return json({ title: d.title, client: d.client, party: d.party || 'client', ref: d.ref, name: d.signed.name, at: d.signed.at, hash: d.signed.hash, vcode: d.vcode });
     }],
   ].map(([m, p, f]) => [m, new RegExp('^' + p.replace(/:\w+/g, '([A-Za-z0-9-]+)') + '$'), f]);
 
