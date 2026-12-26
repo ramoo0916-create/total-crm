@@ -24,8 +24,13 @@ export function createApi({ store: S, fonts, setupHash, sites, demo = false }) {
   const file = (u, type = 'application/pdf') => new Response(u, { headers: { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 
   // حماية من تخمين الأرقام السرية
-  async function guard(key, max, mins) { const r = await S.get('rl/' + key); if (r && r.n >= max && Date.now() < r.t + mins * 6e4) throw new E(429, `محاولات كثيرة. حاول بعد ${mins} دقيقة`); }
-  async function miss(key, mins) { const r = await S.get('rl/' + key), old = !r || Date.now() > r.t + mins * 6e4; await S.set('rl/' + key, { n: old ? 1 : r.n + 1, t: Date.now() }); }
+  // كل محاولة تحجز خانة مرقّمة قبل الفحص، فلا تفلت المحاولات المتزامنة من الحد. يرجع دالة تحرّر الخانة عند النجاح
+  async function take(key, max, mins) {
+    const p = `rl/${key}/`, w = p + Math.floor(Date.now() / (mins * 6e4)) + '/', all = await S.list(p), old = all.filter(r => !r.key.startsWith(w)), n = all.length - old.length;
+    for (const r of old) await S.del(r.key);
+    if (n < max) for (let i = 0; i < max; i++) { const k = w + (n + i) % max; if (await S.add(k, 1)) return () => S.del(k); }
+    throw new E(429, `محاولات كثيرة. حاول بعد ${mins} دقيقة`);
+  }
   async function session() { const t = rnd(43, B62); await S.set('sess/' + await sha(t), { exp: Date.now() + 14 * DAY }); return { token: t }; }
   async function admin(req) {
     if (demo) return;
@@ -46,8 +51,8 @@ export function createApi({ store: S, fonts, setupHash, sites, demo = false }) {
     const d = await full(id); if (d.token !== tok || d.state === 'cancelled' || d.state === 'draft') throw new E(410, 'أُلغي هذا الرابط. تواصل مع توتال للحصول على رابط جديد');
     if (d.state === 'expired') throw new E(410, 'انتهت صلاحية الرابط. تواصل مع توتال لتجديده');
     if (d.pin && !open) {
-      const pin = req.headers.get('x-pin') || ''; await guard('pin/' + id, 8, 30);
-      if (!same(pin, d.pin)) { if (pin) await miss('pin/' + id, 30); throw new E(403, pin ? 'الرمز غير صحيح' : 'أدخل رمز الدخول', 'pin'); }
+      const pin = req.headers.get('x-pin') || ''; if (!pin) throw new E(403, 'أدخل رمز الدخول', 'pin'); const free = await take('pin/' + id, 8, 30);
+      if (!same(pin, d.pin)) throw new E(403, 'الرمز غير صحيح', 'pin'); await free();
     }
     return d;
   }
@@ -56,22 +61,22 @@ export function createApi({ store: S, fonts, setupHash, sites, demo = false }) {
   const R = [
     ['GET', 'me', async req => { const setup = !demo && !await S.get('cfg/admin'); let auth = true; try { await admin(req); } catch { auth = false; } return json({ setup, auth, demo }); }],
     ['POST', 'setup', async (req, _, ip) => {
-      await guard('setup', 10, 30); const { code, password } = await req.json();
-      const want = await setupHash?.(); if (!want || !same(await sha(String(code || '').trim().toUpperCase()), want)) { await miss('setup', 30); throw new E(403, 'رمز التفعيل غير صحيح'); }
+      await take('setup', 10, 30); const { code, password } = await req.json();
+      const want = await setupHash?.(); if (!want || !same(await sha(String(code || '').trim().toUpperCase()), want)) throw new E(403, 'رمز التفعيل غير صحيح');
       if (String(password || '').length < 10) throw new E(400, 'كلمة المرور 10 خانات على الأقل');
       const salt = rnd(24, B62); if (!await S.add('cfg/admin', { salt, hash: await kdf(password, salt) })) throw new E(409, 'النظام مفعّل من قبل');
       return json(await session());
     }],
     ['POST', 'login', async (req, _, ip) => {
-      const k = 'login/' + (ip || 'x'); await guard(k, 8, 15); await guard('login', 60, 15);
+      const k = 'login/' + (ip || 'x'); const f1 = await take(k, 8, 15), f2 = await take('login-all', 60, 15);
       const { password } = await req.json(), a = await S.get('cfg/admin');
-      if (!a || !same(await kdf(String(password || ''), a.salt), a.hash)) { await miss(k, 15); await miss('login', 15); throw new E(403, 'كلمة المرور غير صحيحة'); }
+      if (!a || !same(await kdf(String(password || ''), a.salt), a.hash)) throw new E(403, 'كلمة المرور غير صحيحة'); await f1(); await f2();
       return json(await session());
     }],
     ['POST', 'logout', async req => { await S.del('sess/' + await sha((req.headers.get('authorization') || '').slice(7))); return json({}); }],
     ['POST', 'password', async (req, _, ip) => {
-      await admin(req); await guard('chg', 8, 15); const { old, password } = await req.json(), a = await S.get('cfg/admin');
-      if (!same(await kdf(String(old || ''), a.salt), a.hash)) { await miss('chg', 15); throw new E(403, 'كلمة المرور الحالية غير صحيحة'); }
+      await admin(req); const free = await take('chg', 8, 15); const { old, password } = await req.json(), a = await S.get('cfg/admin');
+      if (!same(await kdf(String(old || ''), a.salt), a.hash)) throw new E(403, 'كلمة المرور الحالية غير صحيحة'); await free();
       if (String(password || '').length < 10) throw new E(400, 'كلمة المرور 10 خانات على الأقل');
       const salt = rnd(24, B62); await S.set('cfg/admin', { salt, hash: await kdf(password, salt) }); await S.delPrefix('sess/'); return json(await session());
     }],
@@ -119,7 +124,7 @@ export function createApi({ store: S, fonts, setupHash, sites, demo = false }) {
       const has = [];
       for (const t of ['tsign', 'stamp']) { const u = fields.some(f => f.type === t) && await S.getBin('cfg/' + t); if (u) { await S.putBin(`${id}/${t}`, u); has.push(t); } else if (raw.token) await S.delBin(`${id}/${t}`); }
       Object.assign(raw, { has, fields, token, vcode, pin, status: 'sent', sentAt: Date.now(), remindedAt: null, expires: Date.now() + days * DAY });
-      await S.set('doc/' + id, raw); await S.set('tok/' + token, id); await S.set('ver/' + vcode, id); await S.del('view/' + id); await S.del('cnote/' + id); await S.del('rl/pin/' + id); await log(id, 'sent', { days, again: d.sentAt ? 1 : 0 });
+      await S.set('doc/' + id, raw); await S.set('tok/' + token, id); await S.set('ver/' + vcode, id); await S.del('view/' + id); await S.del('cnote/' + id); await S.delPrefix(`rl/pin/${id}/`); await log(id, 'sent', { days, again: d.sentAt ? 1 : 0 });
       return json(await full(id));
     }],
     ['POST', 'docs/:id/cancel', async (req, [id]) => { await admin(req); const d = await full(id); if (d.signed) throw new E(409, 'المستند موقّع'); const raw = await S.get('doc/' + id); if (raw.token) await S.del('tok/' + raw.token); raw.status = 'cancelled'; raw.token = null; await S.set('doc/' + id, raw); await log(id, 'cancel'); return json(await full(id)); }],
@@ -130,7 +135,7 @@ export function createApi({ store: S, fonts, setupHash, sites, demo = false }) {
     ['DELETE', 'assets/:k', async (req, [k]) => { await admin(req); if (['tsign', 'stamp'].includes(k)) await S.delBin('cfg/' + k); return json({}); }],
 
     ['GET', 's/:t', async (req, [t], ip) => { const d = await byToken(t, req); if (!d.signed) await S.add('view/' + d.id, { at: Date.now(), ip, ua: device(ua(req)) }), await S.add(`ev/${d.id}/open-${Math.floor(Date.now() / 18e5)}`, { type: 'open', at: Date.now(), device: device(ua(req)) }); return json(pub(d)); }],
-    ['POST', 's/:t/note', async (req, [t]) => { const d = await byToken(t, req); if (d.signed) throw new E(409, 'المستند موقّع'); await guard('note/' + d.id, 5, 60); const text = str((await req.json()).text, 600, 'ملاحظتك', 3); await miss('note/' + d.id, 60); await S.set('cnote/' + d.id, { text, at: Date.now() }); await log(d.id, 'note', { text }); return json(pub(await full(d.id))); }],
+    ['POST', 's/:t/note', async (req, [t]) => { const d = await byToken(t, req); if (d.signed) throw new E(409, 'المستند موقّع'); const text = str((await req.json()).text, 600, 'ملاحظتك', 3); await take('note/' + d.id, 5, 60); await S.set('cnote/' + d.id, { text, at: Date.now() }); await log(d.id, 'note', { text }); return json(pub(await full(d.id))); }],
     ['GET', 's/:t/file/:k', async (req, [t, k]) => {
       const d = await byToken(t, req);
       if (k === 'tsign' || k === 'stamp') { const u = await S.getBin(`${d.id}/${k}`); if (!u) throw new E(404, 'لا يوجد'); return file(u, 'image/png'); }
